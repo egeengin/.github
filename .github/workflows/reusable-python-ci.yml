@@ -40,6 +40,9 @@ jobs:
           if [ -f "${{ inputs.requirements-file }}" ]; then
             pip install -r "${{ inputs.requirements-file }}"
           fi
+          if [ -f "pyproject.toml" ] || [ -f "setup.py" ]; then
+            pip install --no-build-isolation --no-deps -e . || true
+          fi
           pip install pytest ruff
 
       - name: Run ruff lint
@@ -53,4 +56,6 @@ jobs:
 
       - name: Run tests
         if: inputs.test-cmd != ''
+        env:
+          PYTHONPATH: 'src:.'
         run: ${{ inputs.test-cmd }}
