@@ -1,0 +1,112 @@
+name: Reusable Node.js CI
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        type: string
+        default: '20'
+      has-lockfile:
+        type: boolean
+        default: true
+      run-typecheck:
+        type: boolean
+        default: false
+      run-lint:
+        type: boolean
+        default: false
+      run-test:
+        type: boolean
+        default: true
+      run-build:
+        type: boolean
+        default: false
+      playwright-test-cmd:
+        type: string
+        default: ''
+      playwright-browser:
+        type: string
+        default: 'chromium'
+      artifact-path:
+        type: string
+        default: 'test-results/'
+
+jobs:
+  ci:
+    name: Node.js CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js (with npm cache)
+        if: inputs.has-lockfile
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: 'npm'
+
+      - name: Set up Node.js (no lockfile)
+        if: ${{ !inputs.has-lockfile }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Install dependencies (npm ci)
+        if: inputs.has-lockfile
+        run: npm ci
+
+      - name: Install dependencies (npm install)
+        if: ${{ !inputs.has-lockfile }}
+        run: |
+          if node -e "const p=require('./package.json'); process.exit((p.dependencies && Object.keys(p.dependencies).length) || (p.devDependencies && Object.keys(p.devDependencies).length) ? 0 : 1)"; then
+            npm install
+          else
+            echo "No dependencies in package.json, skipping npm install."
+          fi
+
+      - name: Typecheck
+        if: inputs.run-typecheck
+        run: npx tsc --noEmit
+
+      - name: Lint
+        if: inputs.run-lint
+        run: npm run lint
+
+      - name: Run unit tests
+        if: inputs.run-test
+        run: npm test
+
+      - name: Build production dist
+        if: inputs.run-build
+        run: npm run build
+
+      - name: Cache Playwright browsers
+        if: inputs.playwright-test-cmd != ''
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-pw-${{ inputs.playwright-browser }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Playwright OS dependencies
+        if: inputs.playwright-test-cmd != ''
+        run: npx playwright install-deps ${{ inputs.playwright-browser }}
+
+      - name: Install Playwright browser (cache miss)
+        if: inputs.playwright-test-cmd != '' && steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx playwright install ${{ inputs.playwright-browser }}
+
+      - name: Run Playwright tests
+        if: inputs.playwright-test-cmd != ''
+        run: ${{ inputs.playwright-test-cmd }}
+
+      - name: Upload failure artifacts
+        if: failure() && inputs.playwright-test-cmd != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-test-results
+          path: ${{ inputs.artifact-path }}
+          if-no-files-found: ignore
+          retention-days: 5

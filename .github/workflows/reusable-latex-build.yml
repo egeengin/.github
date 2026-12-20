@@ -1,0 +1,37 @@
+name: Reusable LaTeX Build
+
+on:
+  workflow_call:
+    inputs:
+      root-file:
+        type: string
+        required: true
+      compiler:
+        type: string
+        default: 'pdflatex'
+      working-directory:
+        type: string
+        default: '.'
+
+jobs:
+  build:
+    name: Compile PDF (${{ inputs.root-file }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile LaTeX document
+        uses: xu-cheng/latex-action@v3
+        with:
+          root_file: ${{ inputs.root-file }}
+          working_directory: ${{ inputs.working-directory }}
+          compiler: ${{ inputs.compiler }}
+
+      - name: Upload compiled PDF
+        uses: actions/upload-artifact@v4
+        with:
+          name: compiled-pdf
+          path: ${{ inputs.working-directory }}/*.pdf
+          retention-days: 14

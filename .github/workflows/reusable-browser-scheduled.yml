@@ -1,0 +1,130 @@
+name: Reusable Scheduled Browser Smoke Tests
+
+on:
+  workflow_call:
+    inputs:
+      browsers:
+        type: string
+        default: '["firefox", "webkit"]'
+      stack:
+        type: string
+        default: 'node'
+      node-version:
+        type: string
+        default: '20'
+      python-version:
+        type: string
+        default: '3.12'
+      cache-key-file:
+        type: string
+        default: 'package-lock.json'
+      setup-cmd:
+        type: string
+        default: 'npm ci && npm run build'
+      test-cmd:
+        type: string
+        required: true
+      artifact-path:
+        type: string
+        default: 'test-results/'
+      lookback-hours:
+        type: string
+        default: '168'
+
+jobs:
+  gate:
+    name: Check for recent commits
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_run: ${{ steps.check.outputs.should_run }}
+    steps:
+      - name: Checkout shallow history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine if smoke tests should run
+        id: check
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "Manual dispatch — running smoke tests."
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "$(git log --since="${{ inputs.lookback-hours }} hours ago" --oneline)" ]; then
+            echo "Recent commits found in last ${{ inputs.lookback-hours }}h — running smoke tests."
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No commits in last ${{ inputs.lookback-hours }}h — skipping browser matrix."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  smoke:
+    name: Smoke (${{ matrix.browser }})
+    needs: gate
+    if: needs.gate.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: ${{ fromJson(inputs.browsers) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        if: inputs.stack == 'node'
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: 'npm'
+
+      - name: Set up Python
+        if: inputs.stack == 'python'
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+          cache: 'pip'
+
+      - name: Setup & build
+        env:
+          BROWSER: ${{ matrix.browser }}
+        run: ${{ inputs.setup-cmd }}
+
+      - name: Cache Playwright browser
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-pw-${{ matrix.browser }}-${{ hashFiles(inputs.cache-key-file) }}
+
+      - name: Install Playwright OS dependencies (Node)
+        if: inputs.stack == 'node'
+        run: npx playwright install-deps "${{ matrix.browser }}"
+
+      - name: Install Playwright browser (Node, cache miss)
+        if: inputs.stack == 'node' && steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx playwright install "${{ matrix.browser }}"
+
+      - name: Install Playwright OS dependencies (Python)
+        if: inputs.stack == 'python'
+        run: python -m playwright install-deps "${{ matrix.browser }}"
+
+      - name: Install Playwright browser (Python, cache miss)
+        if: inputs.stack == 'python' && steps.pw-cache.outputs.cache-hit != 'true'
+        run: python -m playwright install "${{ matrix.browser }}"
+
+      - name: Run smoke tests
+        env:
+          BROWSER: ${{ matrix.browser }}
+          PLAYWRIGHT_BROWSER: ${{ matrix.browser }}
+        run: ${{ inputs.test-cmd }}
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-failures-${{ matrix.browser }}
+          path: ${{ inputs.artifact-path }}
+          if-no-files-found: ignore
+          retention-days: 5
